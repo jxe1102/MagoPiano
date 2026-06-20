@@ -2,6 +2,7 @@
 #include <Arduino.h>
 #include <Adafruit_MLX90393.h>
 #include <math.h>
+#include <EEPROM.h>
 
 // =====================================================
 // CONTINUUM-STYLE 2D MAGNETIC INSTRUMENT
@@ -19,6 +20,18 @@ TwoWire* bus[2] = {&Wire, &Wire1};
 uint8_t address[2] = {0x18, 0x18};
 
 // ----------------------------
+// Calibration Button Setup
+// ----------------------------
+
+const int CalibrationButton = 2;
+unsigned long lastButtonTime = 0;
+const unsigned long debounceMs = 250;
+
+bool calibrationComplete = false;
+
+float pressureScale = 50.0f; // tuned during calibration
+
+// ----------------------------
 // BASELINE
 // ----------------------------
 float baseline[2][3];
@@ -27,7 +40,11 @@ float filterX[2] = {0, 0};
 float filterY[2] = {0, 0};
 float filterZ[2] = {0, 0};
 
-const float SMOOTHING = 0.2f;
+const float SMOOTHING_XY = 0.2f;
+const float SMOOTHING_Z = 0.4f;
+
+float baseX0 = 0.0f;
+float baseX1 = 0.0f;
 
 // ----------------------------
 // STATE
@@ -44,8 +61,73 @@ const float NOTE_SPACING = 0.8375f;
 // ----------------------------
 // THRESHOLDS
 // ----------------------------
-const float TOUCH_ON  = 5.5f;
-const float TOUCH_OFF = 10.0f;
+const float TOUCH_ON  = 0.6f;
+const float TOUCH_OFF = 0.4f;
+
+
+
+
+struct CalibrationPoint
+{
+    const char* name;
+
+    float xPos;
+    float yPos;
+
+    float s0x;
+    float s0y;
+    float s0z;
+
+    float s1x;
+    float s1y;
+    float s1z;
+};
+
+CalibrationPoint cal[5];
+
+enum CalState
+{
+    CAL_LEFT,
+    CAL_RIGHT,
+    CAL_TOP,
+    CAL_BOTTOM,
+    CAL_CENTER,
+    CAL_DONE
+};
+
+CalState calState = CAL_LEFT;
+
+const uint32_t CAL_MAGIC = 0xC0A1BEEF;
+
+struct CalibrationBlob
+{
+    uint32_t magic;
+    CalibrationPoint cal[5];
+};
+
+struct FeatureVector {
+    float x;
+    float y;
+    float z;
+};
+
+FeatureVector getFeature0()
+{
+    return {
+        -filterY[0],
+         filterX[0],
+        -filterZ[0]
+    };
+}
+
+FeatureVector getFeature1()
+{
+    return {
+        -filterY[1],
+         filterX[1],
+        -filterZ[1]
+    };
+}
 
 // =====================================================
 // SENSOR INIT
@@ -63,8 +145,8 @@ void initSensor(int i, const char* name)
   sensor[i].setResolution(MLX90393_X, MLX90393_RES_17);
   sensor[i].setResolution(MLX90393_Y, MLX90393_RES_17);
   sensor[i].setResolution(MLX90393_Z, MLX90393_RES_16);
-  sensor[i].setOversampling(MLX90393_OSR_3);
-  sensor[i].setFilter(MLX90393_FILTER_5);
+  sensor[i].setOversampling(MLX90393_OSR_1);
+  sensor[i].setFilter(MLX90393_FILTER_2);
 
   Serial.print(name);
   Serial.println(" READY");
@@ -118,9 +200,9 @@ void readSensors()
     float dy = y - baseline[i][1];
     float dz = z - baseline[i][2];
 
-    filterX[i] = (1 - SMOOTHING) * filterX[i] + SMOOTHING * dx;
-    filterY[i] = (1 - SMOOTHING) * filterY[i] + SMOOTHING * dy;
-    filterZ[i] = (1 - SMOOTHING) * filterZ[i] + SMOOTHING * dz;
+    filterX[i] = (1 - SMOOTHING_XY) * filterX[i] + SMOOTHING_XY * dx;
+    filterY[i] = (1 - SMOOTHING_XY) * filterY[i] + SMOOTHING_XY * dy;
+    filterZ[i] = (1 - SMOOTHING_Z) * filterZ[i] + SMOOTHING_Z * dz;
   }
 }
 
@@ -137,23 +219,62 @@ float energy(int i)
 }
 
 // =====================================================
-// CONTINUOUS X (PITCH AXIS)
+// Distance Estimation
 // =====================================================
-float estimateX()
+float distanceToPoint(int i)
 {
-  float e1 = energy(0);
-  float e2 = energy(1);
+    float dx = getInstrumentX0() - cal[i].s0x;
+    float dy = getInstrumentY0() - cal[i].s0y;
+    float dz = getPressure0() - cal[i].s0z;
 
-  float sum = e1 + e2;
-  if (sum < 0.001f) return -1;
+    float dx1 = getInstrumentX1() - cal[i].s1x;
+    float dy1 = getInstrumentY1() - cal[i].s1y;
+    float dz1 = getPressure1() - cal[i].s1z;
 
-  float w1 = pow(e1, 1.6f);
-  float w2 = pow(e2, 1.6f);
+    float d0 = sqrt(dx*dx + dy*dy + dz*dz);
+    float d1 = sqrt(dx1*dx1 + dy1*dy1 + dz1*dz1);
 
-  float r = w2 / (w1 + w2);
-
-  return r * SENSOR_X[1];
+    return 0.6f * d0 + 0.4f * d1;
 }
+
+
+float estimateXCal()
+{
+    float wx = 0;
+    float wsum = 0;
+
+    for(int i=0;i<5;i++)
+    {
+        float d = distanceToPoint(i);
+
+        float w = exp(-d * 3.0f);
+
+        wx += w * cal[i].xPos;
+        wsum += w;
+    }
+
+    if (wsum < 1e-6f) return 0.0f;
+    return wx / wsum;
+}
+
+float estimateYCal()
+{
+    float wy = 0;
+    float wsum = 0;
+
+    for(int i=0;i<5;i++)
+    {
+        float d = distanceToPoint(i);
+
+        float w = exp(-d * 2.5f);
+
+        wy += w * cal[i].yPos;
+        wsum += w;
+    }
+
+    return wy / wsum;
+}
+
 
 void panicAllNotes()
 {
@@ -169,7 +290,7 @@ void panicAllNotes()
 // =====================================================
 float estimateNote()
 {
-  float x = estimateX();
+  float x = estimateXCal();
   if (x < 0) return -1;
 
   return x / NOTE_SPACING;
@@ -180,17 +301,31 @@ float estimateNote()
 // =====================================================
 float estimateTimbre()
 {
-  float y0 = filterY[0];
-  float y1 = filterY[1];
+    // spatial differences between sensors
+    float dx = (filterX[0] - filterX[1]);
+    float dy = (filterY[0] - filterY[1]);
+    float dz = (filterZ[0] - filterZ[1]);
 
-  float dy = (y0 - y1);
+    // remove gross position influence (important)
+    float posX = estimateXCal();
 
-  float x = estimateX();
-  float center = SENSOR_X[1] * 0.5f;
+    // normalize position into -1..1
+    float xMin = cal[0].xPos;
+    float xMax = cal[1].xPos;
+    float normX = (posX - xMin) / (xMax - xMin);
+    normX = normX * 2.0f - 1.0f;
 
-  float offset = (x - center);
+    // remove position leakage
+    float asymmetry =
+        dy +
+        0.3f * dx +
+        0.2f * dz;
 
-  return tanh(dy * 0.2f + offset * 0.6f);
+    // key improvement: make it position-invariant
+    float corrected =
+        asymmetry - (normX * 0.5f);
+
+    return tanh(corrected * 0.15f);
 }
 
 // =====================================================
@@ -211,7 +346,7 @@ int getMidiNote()
 
 float getAmplitude()
 {
-  float p = estimatePressure();
+  float p = estimatePressure() / pressureScale;
 
   // smooth exponential curve (feels natural, not linear)
   float amp = tanh(p * 0.35f);
@@ -246,11 +381,249 @@ void sendPitchBend(float x)
 // =====================================================
 void updateTouch()
 {
-  float p = estimatePressure();
+  float p = estimatePressure() / pressureScale;
 
   if (p > TOUCH_ON) touchActive = true;
   if (p < TOUCH_OFF) touchActive = false;
 }
+
+
+void saveCalibrationToEEPROM()
+{
+    CalibrationBlob blob;
+    blob.magic = CAL_MAGIC;
+
+    memcpy(blob.cal, cal, sizeof(cal));
+
+    EEPROM.put(0, blob);
+
+    Serial.println("Calibration saved to EEPROM");
+}
+
+bool loadCalibrationFromEEPROM()
+{
+    CalibrationBlob blob;
+    EEPROM.get(0, blob);
+
+    if (blob.magic != CAL_MAGIC)
+    {
+        Serial.println("No valid calibration found");
+        return false;
+    }
+
+    memcpy(cal, blob.cal, sizeof(cal));
+
+    Serial.println("Calibration loaded from EEPROM");
+    return true;
+}
+
+void resetCalibration()
+{
+    for(int i=0;i<5;i++)
+    {
+        cal[i].xPos = 0;
+        cal[i].yPos = 0;
+
+        cal[i].s0x = cal[i].s0y = cal[i].s0z = 0;
+        cal[i].s1x = cal[i].s1y = cal[i].s1z = 0;
+    }
+}
+
+
+void saveCalibrationPoint(int idx,
+                          const char* name,
+                          float xPos,
+                          float yPos)
+{
+    cal[idx].name = name;
+
+    cal[idx].xPos = xPos;
+    cal[idx].yPos = yPos;
+
+    readSensors();
+    FeatureVector f0 = getFeature0();
+    FeatureVector f1 = getFeature1();
+
+    cal[idx].s0x = f0.x;
+    cal[idx].s0y = f0.y;
+    cal[idx].s0z = f0.z;
+
+    cal[idx].s1x = f1.x;
+    cal[idx].s1y = f1.y;
+    cal[idx].s1z = f1.z;
+
+    Serial.print("Captured: ");
+    Serial.println(name);
+}
+
+void normalizeCalibration()
+{
+    float minX = cal[0].xPos;
+    float maxX = cal[0].xPos;
+
+    for (int i = 1; i < 5; i++)
+    {
+        minX = min(minX, cal[i].xPos);
+        maxX = max(maxX, cal[i].xPos);
+    }
+
+    float range = maxX - minX;
+    if (range < 0.001f) range = 1.0f;
+
+    for (int i = 0; i < 5; i++)
+    {
+        cal[i].xPos = (cal[i].xPos - minX) / range;
+    }
+
+    float minY = cal[0].yPos;
+    float maxY = cal[0].yPos;
+
+    for (int i = 1; i < 5; i++)
+    {
+        minY = min(minY, cal[i].yPos);
+        maxY = max(maxY, cal[i].yPos);
+    }
+
+    float rangeY = maxY - minY;
+    if (rangeY < 0.001f) rangeY = 1.0f;
+
+    for (int i = 0; i < 5; i++)
+    {
+        cal[i].yPos = (cal[i].yPos - minY) / rangeY;
+    }
+}
+
+void runCalibration() {
+    static bool lastButton = HIGH;
+    bool button = digitalRead(CalibrationButton);
+
+    if ((millis() - lastButtonTime > debounceMs) &&
+        lastButton == HIGH && button == LOW)
+    {
+      lastButtonTime = millis();
+      
+      switch(calState)
+        {
+            case CAL_LEFT:
+
+                Serial.println("LEFT SAVED");
+                saveCalibrationPoint(
+                    0,
+                    "LEFT",
+                    0.0f,
+                    0.5f
+                );
+
+                Serial.println("Move to RIGHT");
+                calState = CAL_RIGHT;
+                break;
+
+            case CAL_RIGHT:
+
+                saveCalibrationPoint(
+                    1,
+                    "RIGHT",
+                    1.0f,
+                    0.5f
+                );
+
+                Serial.println("Move to TOP");
+                calState = CAL_TOP;
+                break;
+
+            case CAL_TOP:
+
+                saveCalibrationPoint(
+                    2,
+                    "TOP",
+                    0.5f,
+                    1.0f
+                );
+
+                Serial.println("Move to BOTTOM");
+                calState = CAL_BOTTOM;
+                break;
+
+            case CAL_BOTTOM:
+
+                saveCalibrationPoint(
+                    3,
+                    "BOTTOM",
+                    0.5f,
+                    0.0f
+                );
+
+                Serial.println("Move to CENTER");
+                calState = CAL_CENTER;
+                break;
+
+            case CAL_CENTER:
+
+                saveCalibrationPoint(
+                    4,
+                    "CENTER",
+                    0.5f,
+                    0.5f
+                );
+
+                baseX0 =
+                  (cal[0].s0x + cal[1].s0x + cal[2].s0x) / 3.0f;
+
+                baseX1 =
+                    (cal[3].s1x + cal[4].s1x) / 2.0f;
+
+                Serial.print("baseX0=");
+                Serial.println(baseX0);
+
+                Serial.print("baseX1=");
+                Serial.println(baseX1);
+
+                calState = CAL_DONE;
+                normalizeCalibration();
+                saveCalibrationToEEPROM();
+                calibrationComplete = true;
+                Serial.println("Calibration Complete + Saved");
+                break;
+
+            default:
+                break;
+        }
+    }
+
+    lastButton = button;
+}
+
+
+float getInstrumentX0()
+{
+    return -filterY[0];
+}
+
+float getInstrumentY0()
+{
+    return filterX[0];
+}
+
+float getPressure0()
+{
+    return -filterZ[0];
+}
+
+float getInstrumentX1()
+{
+    return -filterY[1];
+}
+
+float getInstrumentY1()
+{
+    return filterX[1];
+}
+
+float getPressure1()
+{
+    return -filterZ[1];
+}
+
 
 // =====================================================
 // SETUP
@@ -265,6 +638,22 @@ void setup()
   initSensor(0, "S1");
   initSensor(1, "S2");
 
+  pinMode(CalibrationButton, INPUT_PULLUP);
+
+  resetCalibration();
+
+  if (!loadCalibrationFromEEPROM())
+  {
+    Serial.println("No saved calibration → starting fresh");
+  }
+  else
+  {
+    Serial.println("Using saved calibration");
+    calibrationComplete = true;
+    calState = CAL_DONE;
+    
+  }
+
   captureBaseline();
 
   Serial.println("READY");
@@ -275,6 +664,30 @@ void setup()
 // =====================================================
 void loop()
 {
+  if (!calibrationComplete)
+  {
+    if (Serial.available()){
+      char c  = Serial.read();
+      if (c == 'c'){
+        Serial.println("Forcing recalibration...");
+        calState = CAL_LEFT;
+        switch(calState)
+        {
+            case CAL_LEFT:   Serial.println("LEFT"); break;
+            case CAL_RIGHT:  Serial.println("RIGHT"); break;
+            case CAL_TOP:    Serial.println("TOP"); break;
+            case CAL_BOTTOM: Serial.println("BOTTOM"); break;
+            case CAL_CENTER: Serial.println("CENTER"); break;
+            case CAL_DONE:   Serial.println("DONE"); break;
+        }
+
+        delay(300); // prevents serial spam
+      }
+    }
+    runCalibration();
+    return;
+  }
+
   readSensors();
 
   updateTouch();
@@ -295,7 +708,7 @@ if (touchActive)
     noteOn = true;
   }
 
-  float x = estimateX();
+  float x = estimateXCal();
 
   sendPitchBend(x);
   sendVolume(getAmplitude());
@@ -317,26 +730,44 @@ if (touchActive)
     }
   }
 
-  printTouch();
+  printDebug();
 
   delay(3);
 }
 
-void printRawSensors()
+
+void printDebug()
 {
-  Serial.print("RAW | ");
+  static uint32_t lastPrint = 0;
 
-  Serial.print("S1:");
-  Serial.print(filterX[0], 2); Serial.print(",");
-  Serial.print(filterY[0], 2); Serial.print(",");
-  Serial.print(filterZ[0], 2);
+    if (millis() - lastPrint < 1000)
+        return;   // 10 Hz print rate
 
-  Serial.print(" | S2:");
-  Serial.print(filterX[1], 2); Serial.print(",");
-  Serial.print(filterY[1], 2); Serial.print(",");
-  Serial.print(filterZ[1], 2);
+    lastPrint = millis();
 
-  Serial.println();
+    printRaw();
+    printTouch();
+
+}
+
+void printRaw()
+{
+    Serial.print(filterX[0],1);
+    Serial.print(",");
+
+    Serial.print(filterY[0],1);
+    Serial.print(",");
+
+    Serial.print(filterZ[0],1);
+    Serial.print(" | ");
+
+    Serial.print(filterX[1],1);
+    Serial.print(",");
+
+    Serial.print(filterY[1],1);
+    Serial.print(",");
+
+    Serial.println(filterZ[1],1);
 }
 
 void printEnergy()
@@ -353,14 +784,16 @@ void printEnergy()
 
   Serial.print(" SUM:");
   Serial.println(e1 + e2, 3);
+
+  Serial.println(estimateXCal());
 }
 
 void printPosition()
 {
-  float x = estimateX();
+  float x = estimateXCal();
   float n = estimateNote();
   float y = estimateTimbre();
-  float p = estimatePressure();
+  float p = estimatePressure() / pressureScale;
 
   Serial.print("POS | ");
 
