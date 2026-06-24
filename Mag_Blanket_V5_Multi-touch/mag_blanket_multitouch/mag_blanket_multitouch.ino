@@ -40,6 +40,10 @@ const int FEATURES_PER_SENSOR = 3;
 const int TOTAL_FEATURES = NUM_SENSORS * FEATURES_PER_SENSOR;
 float featureVariance[TOTAL_FEATURES] = {0};
 
+float globalMean = 0;
+float globalMax = 0;
+
+
 // ----------------------------
 // BASELINE Readying Array Setup (No pressing)
 // ----------------------------
@@ -347,33 +351,22 @@ void normalizeVector(float *v)
         v[i] /= norm;
 }
 
-float likelihood2(int i)
+float likelihood2(int idx)
 {
     float current[TOTAL_FEATURES];
 
     buildVector(current);
-
     normalizeVector(current);
 
-    float mag = 0;
-    for (int i = 0; i < TOTAL_FEATURES; i++)
-        mag += current[i] * current[i];
-
-    mag = sqrtf(mag) + 1e-6f;
-
-    for (int i = 0; i < TOTAL_FEATURES; i++)
-
-    current[i] /= mag;
-
-    float error = 0.0f;
+    float error = 0;
 
     for (int k = 0; k < TOTAL_FEATURES; k++)
     {
-        float d = current[k] - cal[i].features[k];
+        float d = current[k] - cal[idx].features[k];
         error += d * d;
     }
 
-    return expf(-error / 200.0f);
+    return expf(-error * 3.0f);
 }
 
 float errorToCalibration(int idx)
@@ -395,7 +388,7 @@ float errorToCalibration(int idx)
 }
 
 
-const int MAX_TOUCHES = 4;
+const int MaxTouches = 2;
 
 struct Track {
     bool active = false;
@@ -406,7 +399,7 @@ struct Track {
 
     int lastNote = -1;
 };
-Track tracks[MAX_TOUCHES];
+Track tracks[MaxTouches];
 
 struct Touch {
     float x, y;
@@ -414,23 +407,23 @@ struct Touch {
     bool active;
 };
 
-Touch touches[MAX_TOUCHES];
+Touch touches[MaxTouches];
 
 int nextID = 0;
 
 
 void updateTracks()
 {
-    bool usedTouch[MAX_TOUCHES] = {false};
+    bool usedTouch[MaxTouches] = {false};
 
-    for (int i = 0; i < MAX_TOUCHES; i++)
+    for (int i = 0; i < MaxTouches; i++)
     {
         if (!tracks[i].active) continue;
 
         float bestD = 1e9;
         int bestT = -1;
 
-        for (int t = 0; t < MAX_TOUCHES; t++)
+        for (int t = 0; t < MaxTouches; t++)
         {
             if (usedTouch[t]) continue;
             if (!touches[t].active) continue;
@@ -463,12 +456,12 @@ void updateTracks()
     }
 
     // spawn new tracks
-    for (int t = 0; t < MAX_TOUCHES; t++)
+    for (int t = 0; t < MaxTouches; t++)
     {
         if (!touches[t].active || usedTouch[t]) continue;
 
         // find free track slot
-        for (int i = 0; i < MAX_TOUCHES; i++)
+        for (int i = 0; i < MaxTouches; i++)
         {
             if (!tracks[i].active)
             {
@@ -493,82 +486,6 @@ float gaussian(float d, float sigma)
 float activation[calibrationPoints];
 float activationSmoothed[calibrationPoints];
 
-void extractTouches()
-{
-    float bestError = 1e30;
-    int bestErrorIdx = -1;
-
-    for (int i = 0; i < calibrationPoints; i++)
-    {
-        float e = errorToCalibration(i);
-
-        if (e < bestError)
-        {
-            bestError = e;
-            bestErrorIdx = i;
-        }
-    }
-
-    //Serial.print("Best calibration = ");
-    //Serial.print(bestErrorIdx);
-
-    //Serial.print(" error = ");
-    //Serial.println(bestError, 2);
-    // ------------------------------
-    // Soft assignment weights
-    // ------------------------------
-    float weight[calibrationPoints];
-    float sumW = 0.0f;
-
-    // tune this (VERY important parameter)
-    const float tau = 80.0f;
-
-    // compute weights
-    for (int i = 0; i < calibrationPoints; i++)
-    {
-        float e = errorToCalibration(i);
-        weight[i] = expf(-e / tau);
-        sumW += weight[i];
-    }
-
-    // avoid divide-by-zero
-    if (sumW < 1e-6f)
-        return;
-
-    // ------------------------------
-    // Continuous position estimate
-    // ------------------------------
-    float x = 0.0f;
-    float y = 0.0f;
-    float confidence = 0.0f;
-
-    for (int i = 0; i < calibrationPoints; i++)
-    {
-        float w = weight[i] / sumW;
-
-        x += w * cal[i].xPos;
-        y += w * cal[i].yPos;
-
-        confidence += w;
-    }
-
-    // ------------------------------
-    // Output single touch first
-    // ------------------------------
-    touches[0].x = x;
-    touches[0].y = y;
-    touches[0].confidence = confidence;
-    touches[0].active = (confidence > 0.2f);
-
-    // clear others
-    for (int i = 1; i < MAX_TOUCHES; i++)
-    {
-        touches[i].active = false;
-        touches[i].confidence = 0;
-    }
-
-}
-
 void extractTouches2()
 {
     // -------------------------------------------------
@@ -580,7 +497,6 @@ void extractTouches2()
         activation[i] = likelihood2(i);
     }
 
-
     float bestError = 1e30;
     int bestErrorIdx = -1;
 
@@ -595,11 +511,7 @@ void extractTouches2()
         }
     }
 
-    Serial.print("Best calibration = ");
-    Serial.print(bestErrorIdx);
-
-    Serial.print(" error = ");
-    Serial.println(bestError, 2);
+    
 
     // -------------------------------------------------
     // STEP 2: Spatial Gaussian smoothing
@@ -641,17 +553,11 @@ void extractTouches2()
         }
     }
 
-    //Serial.print("Best=");
-    //Serial.print(bestIdx);
-
-    //Serial.print(" Value=");
-    //Serial.println(bestVal,4);
-
     // -------------------------------------------------
     // STEP 3: Clear old touch list
     // -------------------------------------------------
 
-    for (int i = 0; i < MAX_TOUCHES; i++)
+    for (int i = 0; i < MaxTouches; i++)
     {
         touches[i].active = false;
         touches[i].confidence = 0;
@@ -665,7 +571,7 @@ void extractTouches2()
 
     int found = 0;
 
-    for (int iter = 0; iter < MAX_TOUCHES; iter++)
+    for (int iter = 0; iter < MaxTouches; iter++)
     {
         int best = -1;
         float bestVal = 0.0f;
@@ -695,7 +601,16 @@ void extractTouches2()
         if (best == -1)
             break;
 
-        if (bestVal < 0.5f)
+        for (int i = 0; i < calibrationPoints; i++)
+        {
+            globalMean += activationSmoothed[i];
+            globalMax = max(globalMax, activationSmoothed[i]);
+        }
+        globalMean /= calibrationPoints;
+
+        float adaptiveThresh = globalMean + 0.25f * (globalMax - globalMean);
+
+        if (bestVal < adaptiveThresh)
             break;
 
         // ---------------------------------------------
@@ -706,7 +621,7 @@ void extractTouches2()
         float sy = 0.0f;
         float sw = 0.0f;
 
-        const float clusterRadius = 0.12f;
+        const float clusterRadius = 0.15f;
 
         for (int i = 0; i < calibrationPoints; i++)
         {
@@ -733,10 +648,32 @@ void extractTouches2()
         if (sw < 0.0001f)
             continue;
 
+        for (int i = 0; i < calibrationPoints; i++)
+        {
+            float dx = cal[i].xPos - cal[best].xPos;
+            float dy = cal[i].yPos - cal[best].yPos;
+
+            float d2 = dx*dx + dy*dy;
+
+            float suppression = expf(-d2 / 0.03f);
+
+            activationSmoothed[i] *= (1.0f - suppression);
+        }
+
         // ---------------------------------------------
         // Save touch
         // ---------------------------------------------
+        Serial.print("Peak ");
+        Serial.print(iter);
 
+        Serial.print(" idx=");
+        Serial.print(best);
+
+        Serial.print(" x=");
+        Serial.print(cal[best].xPos, 3);
+
+        Serial.print(" y=");
+        Serial.println(cal[best].yPos, 3);
         touches[iter].x = sx / sw;
         touches[iter].y = sy / sw;
         touches[iter].confidence = bestVal;
@@ -758,15 +695,30 @@ void extractTouches2()
         Serial.print("Peaks found: ");
         Serial.println(found);
     }
+    // float worstError = 0;
+
+    // for (int i = 0; i < calibrationPoints; i++)
+    // {
+    //     float e = errorToCalibration(i);
+
+    //     bestError = min(bestError, e);
+    //     worstError = max(worstError, e);
+    // }
+
+    // Serial.print("Error min=");
+    // Serial.print(bestError, 4);
+
+    // Serial.print(" max=");
+    // Serial.println(worstError, 4);
 }
 
-void panicAllNotes()
-{
-  for (int i = 0; i < 16; i++)
-  {
-    usbMIDI.sendControlChange(123, 0, i); // ALL NOTES OFF
-    usbMIDI.sendControlChange(120, 0, i); // ALL SOUND OFF
-  }
+    void panicAllNotes()
+    {
+    for (int i = 0; i < 16; i++)
+    {
+        usbMIDI.sendControlChange(123, 0, i); // ALL NOTES OFF
+        usbMIDI.sendControlChange(120, 0, i); // ALL SOUND OFF
+    }
 }
 
 
@@ -989,7 +941,7 @@ float getPressure3()
 
 void sendMIDI()
 {
-    for (int i = 0; i < MAX_TOUCHES; i++)
+    for (int i = 0; i < MaxTouches; i++)
     {
         if (!tracks[i].active) continue;
 
@@ -1021,7 +973,7 @@ void printTouches()
 
     Serial.print("TOUCHES ");
 
-    for (int i = 0; i < MAX_TOUCHES; i++)
+    for (int i = 0; i < MaxTouches; i++)
     {
         if (!touches[i].active)
             continue;
@@ -1055,7 +1007,7 @@ void printTracks()
 
     Serial.print("TRACKS ");
 
-    for (int i = 0; i < MAX_TOUCHES; i++)
+    for (int i = 0; i < MaxTouches; i++)
     {
         if (!tracks[i].active)
             continue;
@@ -1098,7 +1050,34 @@ void printRawSensors()
     lastButton = button;       
 }
 
+void printDetectedTouches()
+{
+    static bool lastButton = HIGH;
+    bool button = digitalRead(CalibrationButton);
 
+    if ((millis() - lastButtonTime > debounceMs) &&
+        lastButton == HIGH && button == LOW)
+    {
+        lastButtonTime = millis();
+
+        for (int i = 0; i < MaxTouches; i++)
+        {
+            if (!touches[i].active)
+                continue;
+
+            Serial.print(i);
+            Serial.print(" X=");
+            Serial.print(touches[i].x, 3);
+
+            Serial.print(" Y=");
+            Serial.print(touches[i].y, 3);
+
+            Serial.print(" C=");
+            Serial.println(touches[i].confidence, 3);
+        }
+    }
+    lastButton = button;       
+}
 
 // =====================================================
 // SETUP
@@ -1177,12 +1156,16 @@ void loop()
 
     readSensors();
 
-    extractTouches();   // STEP 1
-    updateTracks();     // STEP 2
-    printRawSensors();
+    extractTouches2();   // STEP 1
+    //updateTracks();     // STEP 2
+    //printRawSensors();
     //printTouches();
     //printTracks();
     //sendMIDI();         // STEP 3
+    
+    printDetectedTouches();
+
+
     delay(3);
 }
 
