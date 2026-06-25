@@ -43,11 +43,21 @@ float featureVariance[TOTAL_FEATURES] = {0};
 float globalMean = 0;
 float globalMax = 0;
 
+float E_filtered = 0.0f;
+int touchHoldCounter = 0;
+
+#define MAX_PEAK_MEMORY 4
+float lastPeakX[MAX_PEAK_MEMORY];
+float lastPeakY[MAX_PEAK_MEMORY];
+
+
+
 
 // ----------------------------
 // BASELINE Readying Array Setup (No pressing)
 // ----------------------------
 float baseline[NUM_SENSORS][FEATURES_PER_SENSOR];
+float baselineDrift[NUM_SENSORS][3] = {0};
 
 float filterX[NUM_SENSORS] = {0, 0, 0, 0};
 float filterY[NUM_SENSORS] = {0, 0, 0, 0};
@@ -225,33 +235,32 @@ void initSensor(int i, const char* name)
 // =====================================================
 void captureBaseline()
 {
-  Serial.println("Capturing baseline...");
-  delay(1500);
+    Serial.println("Capturing baseline...");
+    delay(1500);
 
-  const int NumberOfSamples = 100;
+    const int NumberOfSamples = 100;
 
-  for (int i = 0; i < NUM_SENSORS; i++)
-  {
-    float sx = 0, sy = 0, sz = 0;
-
-    for (int j = 0; j < NumberOfSamples; j++)
+    for (int i = 0; i < NUM_SENSORS; i++)
     {
-      float x, y, z;
-      sensor[i].readData(&x, &y, &z);
+        float sx = 0, sy = 0, sz = 0;
 
-      sx += x;
-      sy += y;
-      sz += z;
+        for (int j = 0; j < NumberOfSamples; j++)
+        {
+        float x, y, z;
+        sensor[i].readData(&x, &y, &z);
 
-      delay(2);
+        sx += x;
+        sy += y;
+        sz += z;
+
+        delay(2);
+        }
+
+        baseline[i][0] = sx / NumberOfSamples;
+        baseline[i][1] = sy / NumberOfSamples;
+        baseline[i][2] = sz / NumberOfSamples;
     }
-
-    baseline[i][0] = sx / NumberOfSamples;
-    baseline[i][1] = sy / NumberOfSamples;
-    baseline[i][2] = sz / NumberOfSamples;
-  }
-
-  Serial.println("Baseline complete");
+    Serial.println("Baseline complete");
 }
 
 // =====================================================
@@ -259,19 +268,28 @@ void captureBaseline()
 // =====================================================
 void readSensors()
 {
-  for (int i = 0; i < NUM_SENSORS; i++)
-  {
-    float x, y, z;
-    sensor[i].readData(&x, &y, &z);
+    bool idle = (E_filtered < 9.0f);  // tune slightly above your noise floor
+    for (int i = 0; i < NUM_SENSORS; i++)
+    {
+        float x, y, z;
+        sensor[i].readData(&x, &y, &z);
 
-    float dx = x - baseline[i][0];
-    float dy = y - baseline[i][1];
-    float dz = z - baseline[i][2];
+        float dx = x - baseline[i][0];
+        float dy = y - baseline[i][1];
+        float dz = z - baseline[i][2];
 
-    filterX[i] = (1 - SMOOTHING_XY) * filterX[i] + SMOOTHING_XY * dx;
-    filterY[i] = (1 - SMOOTHING_XY) * filterY[i] + SMOOTHING_XY * dy;
-    filterZ[i] = (1 - SMOOTHING_Z) * filterZ[i] + SMOOTHING_Z * dz;
-  }
+        // adaptive baseline tracking (ONLY when idle)
+        if (idle)
+        {
+            baseline[i][0] = 0.999f * baseline[i][0] + 0.001f * x;
+            baseline[i][1] = 0.999f * baseline[i][1] + 0.001f * y;
+            baseline[i][2] = 0.999f * baseline[i][2] + 0.001f * z;
+        }
+
+        filterX[i] = (1 - SMOOTHING_XY) * filterX[i] + SMOOTHING_XY * dx;
+        filterY[i] = (1 - SMOOTHING_XY) * filterY[i] + SMOOTHING_XY * dy;
+        filterZ[i] = (1 - SMOOTHING_Z) * filterZ[i] + SMOOTHING_Z * dz;
+    }
 }
 
 // =====================================================
@@ -486,231 +504,144 @@ float gaussian(float d, float sigma)
 float activation[calibrationPoints];
 float activationSmoothed[calibrationPoints];
 
-void extractTouches2()
+float evalField(float x, float y)
 {
-    // -------------------------------------------------
-    // STEP 1: Build raw activation field
-    // -------------------------------------------------
+    float sum = 0.0f;
 
     for (int i = 0; i < calibrationPoints; i++)
     {
-        activation[i] = likelihood2(i);
+        float dx = x - cal[i].xPos;
+        float dy = y - cal[i].yPos;
+
+        float d2 = dx*dx + dy*dy;
+
+        float spatial = expf(-d2 / 0.02f); // spatial kernel
+
+        float featureSim = likelihood2(i); // your existing sensor match
+
+        sum += spatial * featureSim;
     }
 
-    float bestError = 1e30;
-    int bestErrorIdx = -1;
+    return sum;
+}
 
-    for (int i = 0; i < calibrationPoints; i++)
+void findPeak(float &x, float &y)
+{
+    float step = 0.03f;
+
+    for (int iter = 0; iter < 8; iter++)
     {
-        float e = errorToCalibration(i);
+        float cx = evalField(x, y);
 
-        if (e < bestError)
-        {
-            bestError = e;
-            bestErrorIdx = i;
-        }
+        float fx = evalField(x + step, y) - cx;
+        float fy = evalField(x, y + step) - cx;
+
+        x += 0.5f * fx;
+        y += 0.5f * fy;
     }
-
-    
-
-    // -------------------------------------------------
-    // STEP 2: Spatial Gaussian smoothing
-    // -------------------------------------------------
-
-    const float sigma = 0.10f;
-
-    for (int i = 0; i < calibrationPoints; i++)
+    bool duplicate = false;
+    for (int i = 0; i < MAX_PEAK_MEMORY; i++)
     {
-        float sum = 0.0f;
-        float wsum = 0.0f;
+        float dx = x - lastPeakX[i];
+        float dy = y - lastPeakY[i];
 
-        for (int j = 0; j < calibrationPoints; j++)
-        {
-            float dx = cal[i].xPos - cal[j].xPos;
-            float dy = cal[i].yPos - cal[j].yPos;
-
-            float d = sqrtf(dx * dx + dy * dy);
-
-            float w = gaussian(d, sigma);
-
-            sum += activation[j] * w;
-            wsum += w;
-        }
-
-        activationSmoothed[i] =
-            (wsum > 0.0001f) ? (sum / wsum) : 0.0f;
+        if (dx*dx + dy*dy < 0.0025f)
+            duplicate = true;
     }
+    lastPeakX[0] = x;
+    lastPeakY[0] = y;
+}
 
-    int bestIdx = 0;
-    float bestVal = activationSmoothed[0];
+float computeGlobalEnergy()
+{
+    float e = 0;
 
-    for (int i = 1; i < calibrationPoints; i++)
+    for (int i = 0; i < NUM_SENSORS; i++)
     {
-        if (activationSmoothed[i] > bestVal)
-        {
-            bestVal = activationSmoothed[i];
-            bestIdx = i;
-        }
+        e += energy(i);
     }
 
-    // -------------------------------------------------
-    // STEP 3: Clear old touch list
-    // -------------------------------------------------
+    return e;
+}
+void extractTouchesOLD() 
+{ 
+    const int MAX_PEAKS = MaxTouches;
+    struct Peak { float x, y; float value; };
+    Peak peaks[MAX_PEAKS]; int found = 0;
+    // seed points (important!) 
+    float seeds[4][2] = { {0.25f, 0.25f}, {0.75f, 0.25f}, {0.25f, 0.75f}, {0.75f, 0.75f} }; 
 
-    for (int i = 0; i < MaxTouches; i++)
-    {
-        touches[i].active = false;
-        touches[i].confidence = 0;
-    }
+    bool occupied = false; 
 
-    // -------------------------------------------------
-    // STEP 4: Multi-peak extraction
-    // -------------------------------------------------
+    for (int s = 0; s < 4 && found < MAX_PEAKS; s++) { 
+        float x = seeds[s][0];
+        float y = seeds[s][1]; findPeak(x, y); 
+        float v = evalField(x, y);
+        // suppress duplicates 
+        bool duplicate = false; 
+        for (int i = 0; i < found; i++) { 
+            float dx = x - peaks[i].x;  
+            float dy = y - peaks[i].y; 
+            if (dx*dx + dy*dy < 0.02f) duplicate = true;
+        } 
+        if (duplicate) continue; 
+          
+        peaks[found++] = {x, y, v}; 
+    } 
+    // reset touches
+    for (int i = 0; i < MaxTouches; i++) touches[i].active = false;
+    // commit 
+    for (int i = 0; i < found; i++) { 
+    touches[i].x = peaks[i].x; touches[i].y = peaks[i].y; 
+    touches[i].confidence = peaks[i].value; 
+    touches[i].active = true;
+     Serial.print("TOUCH ");
+    Serial.print(i); 
+    Serial.print(" x="); 
+    Serial.print(peaks[i].x, 3);
+     Serial.print(" y="); 
+     Serial.println(peaks[i].y, 3);
+    } 
+}
+void extractTouches3()
+{
+    struct Peak {
+        float x, y;
+        float value;
+    };
 
-    bool used[calibrationPoints] = {false};
-
+    Peak peaks[MaxTouches];
     int found = 0;
 
-    for (int iter = 0; iter < MaxTouches; iter++)
+    float x = 0.5f;
+    float y = 0.5f;
+
+    findPeak(x, y);
+
+    peaks[found++] = {x, y, evalField(x, y)};
+
+    if (computeGlobalEnergy() > 25.0f && found < MaxTouches)
     {
-        int best = -1;
-        float bestVal = 0.0f;
+        float x2 = 0.25f, y2 = 0.75f;
+        findPeak(x2, y2);
 
-        // ---------------------------------------------
-        // Find strongest remaining peak
-        // ---------------------------------------------
-
-        for (int i = 0; i < calibrationPoints; i++)
-        {
-            if (used[i])
-                continue;
-
-            float v = activationSmoothed[i];
-
-            if (v > bestVal)
-            {
-                bestVal = v;
-                best = i;
-            }
-        }
-
-        // ---------------------------------------------
-        // Stop if nothing significant remains
-        // ---------------------------------------------
-
-        if (best == -1)
-            break;
-
-        for (int i = 0; i < calibrationPoints; i++)
-        {
-            globalMean += activationSmoothed[i];
-            globalMax = max(globalMax, activationSmoothed[i]);
-        }
-        globalMean /= calibrationPoints;
-
-        float adaptiveThresh = globalMean + 0.25f * (globalMax - globalMean);
-
-        if (bestVal < adaptiveThresh)
-            break;
-
-        // ---------------------------------------------
-        // Compute weighted centroid around peak
-        // ---------------------------------------------
-
-        float sx = 0.0f;
-        float sy = 0.0f;
-        float sw = 0.0f;
-
-        const float clusterRadius = 0.15f;
-
-        for (int i = 0; i < calibrationPoints; i++)
-        {
-            if (used[i])
-                continue;
-
-            float dx = cal[i].xPos - cal[best].xPos;
-            float dy = cal[i].yPos - cal[best].yPos;
-
-            float d = sqrtf(dx * dx + dy * dy);
-
-            if (d < clusterRadius)
-            {
-                float w = activationSmoothed[i];
-
-                sx += w * cal[i].xPos;
-                sy += w * cal[i].yPos;
-                sw += w;
-
-                used[i] = true;
-            }
-        }
-
-        if (sw < 0.0001f)
-            continue;
-
-        for (int i = 0; i < calibrationPoints; i++)
-        {
-            float dx = cal[i].xPos - cal[best].xPos;
-            float dy = cal[i].yPos - cal[best].yPos;
-
-            float d2 = dx*dx + dy*dy;
-
-            float suppression = expf(-d2 / 0.03f);
-
-            activationSmoothed[i] *= (1.0f - suppression);
-        }
-
-        // ---------------------------------------------
-        // Save touch
-        // ---------------------------------------------
-        Serial.print("Peak ");
-        Serial.print(iter);
-
-        Serial.print(" idx=");
-        Serial.print(best);
-
-        Serial.print(" x=");
-        Serial.print(cal[best].xPos, 3);
-
-        Serial.print(" y=");
-        Serial.println(cal[best].yPos, 3);
-        touches[iter].x = sx / sw;
-        touches[iter].y = sy / sw;
-        touches[iter].confidence = bestVal;
-        touches[iter].active = true;
-
-        found++;
+        peaks[found++] = {x2, y2, evalField(x2, y2)};
     }
 
-    // -------------------------------------------------
-    // Optional debug
-    // -------------------------------------------------
+    // reset touches
+    for (int i = 0; i < MaxTouches; i++)
+        touches[i].active = false;
 
-    static uint32_t lastPrint = 0;
-
-    if (millis() - lastPrint > 500)
+    // commit
+    for (int i = 0; i < found; i++)
     {
-        lastPrint = millis();
-
-        Serial.print("Peaks found: ");
-        Serial.println(found);
+        touches[i].x = peaks[i].x;
+        touches[i].y = peaks[i].y;
+        touches[i].confidence = peaks[i].value;
+        touches[i].active = true;
     }
-    // float worstError = 0;
-
-    // for (int i = 0; i < calibrationPoints; i++)
-    // {
-    //     float e = errorToCalibration(i);
-
-    //     bestError = min(bestError, e);
-    //     worstError = max(worstError, e);
-    // }
-
-    // Serial.print("Error min=");
-    // Serial.print(bestError, 4);
-
-    // Serial.print(" max=");
-    // Serial.println(worstError, 4);
 }
+
 
     void panicAllNotes()
     {
@@ -851,8 +782,6 @@ void saveCalibrationPoint(int idx,
     }
 }
 
-
-
 void runCalibration() {
     static bool lastButton = HIGH;
     bool button = digitalRead(CalibrationButton);
@@ -879,85 +808,80 @@ void runCalibration() {
     lastButton = button;
 }
 
-
-float getInstrumentX0()
-{
-    return filterX[0];
-}
-
-float getInstrumentY0()
-{
-    return filterY[0];
-}
-
-float getPressure0()
-{
-    return -filterZ[0];
-}
-
-float getInstrumentX1()
-{
-    return filterX[1];
-}
-
-float getInstrumentY1()
-{
-    return filterY[1];
-}
-
-float getPressure1()
-{
-    return -filterZ[1];
-}
-
-float getInstrumentX2()
-{
-    return filterX[2];
-}
-
-float getInstrumentY2()
-{
-    return filterY[2];
-}
-
-float getPressure2()
-{
-    return -filterZ[2];
-}
-float getInstrumentX3()
-{
-    return filterX[3];
-}
-
-float getInstrumentY3()
-{
-    return filterY[3];
-}
-
-float getPressure3()
-{
-    return -filterZ[3];
-}
+struct Voice {
+    bool active = false;
+    int lastNote = -1;
+    int channel = 0;
+};
+Voice voices[MaxTouches];
 
 void sendMIDI()
 {
+    float pressure = estimatePressure();
+    bool stillActive[MaxTouches] = {false};
+
+    static float pMin = 0;
+    static float pMax = 1;
+
+    pMin = 0.99f * pMin + 0.01f * pressure;
+    pMax = 0.99f * pMax + 0.01f * pressure;
+
+    float norm = (pressure - pMin) / (pMax - pMin + 1e-6f);
+    norm = constrain(norm, 0.0f, 1.0f);
+
+    int expression = norm * 127;
+
     for (int i = 0; i < MaxTouches; i++)
     {
-        if (!tracks[i].active) continue;
-
-        int note = 60 + (int)(tracks[i].x / noteSpacing);
-        int velocity = 80;
-
-        if (tracks[i].lastNote != note)
+        if (!tracks[i].active)
         {
-            if (tracks[i].lastNote != -1)
-                usbMIDI.sendNoteOff(tracks[i].lastNote, 0, tracks[i].id % 16);
-
-            usbMIDI.sendNoteOn(note, velocity, tracks[i].id % 16);
-            tracks[i].lastNote = note;
+            stillActive[i] = tracks[i].active;
+            // voice cleanup
+            if (voices[i].active && voices[i].lastNote != -1)
+            {
+                usbMIDI.sendNoteOff(voices[i].lastNote, 0, voices[i].channel);
+                voices[i].active = false;
+                voices[i].lastNote = -1;
+            }
+            continue;
         }
 
-        usbMIDI.sendPitchBend(tracks[i].y * 16383, tracks[i].id % 16);
+        float x = tracks[i].x;
+        float y = tracks[i].y;
+
+        int channel = (tracks[i].id % 16);
+
+        float noteFloat = 60.0f + x * 24.0f;
+        int baseNote = (int)noteFloat;
+
+        float bendFrac = noteFloat - baseNote;
+        int bend = (int)(8192 + bendFrac * 4096.0f);
+
+        static float ySmooth[MaxTouches] = {0};
+        ySmooth[i] = 0.9f * ySmooth[i] + 0.1f * y;
+
+        int timbre = constrain((int)(ySmooth[i] * 127.0f), 0, 127);
+
+        // NOTE HANDLING PER VOICE
+        if (!voices[i].active)
+        {
+            Serial.print("Sending Note: ");
+            Serial.println(baseNote);
+            usbMIDI.sendNoteOn(baseNote, 90, channel);
+            voices[i].active = true;
+            voices[i].lastNote = baseNote;
+            voices[i].channel = channel;
+        }
+        else if (baseNote != voices[i].lastNote)
+        {
+            usbMIDI.sendNoteOff(voices[i].lastNote, 0, channel);
+            usbMIDI.sendNoteOn(baseNote, 90, channel);
+            voices[i].lastNote = baseNote;
+        }
+
+        usbMIDI.sendControlChange(11, expression, channel);
+        usbMIDI.sendControlChange(74, timbre, channel);
+        usbMIDI.sendPitchBend(bend, channel);
     }
 }
 
@@ -1156,15 +1080,32 @@ void loop()
 
     readSensors();
 
-    extractTouches2();   // STEP 1
-    //updateTracks();     // STEP 2
+    float E = computeGlobalEnergy();
+    // exponential smoothing (FAST FIX)
+    E_filtered = 0.9f * E_filtered + 0.1f * E;
+
+    // Serial.print("E:");
+    // Serial.print(E);
+    // Serial.print(" EF:");
+    // Serial.println(E_filtered);
+
+    bool isActiveFrame = (E_filtered > 12.0f);
+
+    if (!isActiveFrame)
+    {
+        for (int i = 0; i < MaxTouches; i++)
+            touches[i].active = false;
+        return; // or skip extract + MIDI
+    }
+
+    extractTouches3();   // STEP 1
+    updateTracks();     // STEP 2
     //printRawSensors();
     //printTouches();
     //printTracks();
-    //sendMIDI();         // STEP 3
+    sendMIDI();         // STEP 3
     
     printDetectedTouches();
-
 
     delay(3);
 }
