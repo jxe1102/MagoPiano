@@ -293,18 +293,6 @@ void readSensors()
 }
 
 // =====================================================
-// FIELD ENERGY
-// =====================================================
-float energy(int i)
-{
-  return sqrt(
-    filterX[i] * filterX[i] +
-    filterY[i] * filterY[i] +
-    filterZ[i] * filterZ[i]
-  );
-}
-
-// =====================================================
 // Distance Estimation
 // =====================================================
 
@@ -406,12 +394,13 @@ float errorToCalibration(int idx)
 }
 
 
-const int MaxTouches = 2;
+const int MaxTouches = 1;
 
+// This contains all the information for each touch and tracks it
 struct Track {
     bool active = false;
-    float x = 0, y = 0;
-    float vx = 0, vy = 0;
+    float posX = 0, posY = 0;
+    float velocityX = 0, velocityY = 0;
     int age = 0;
     int id = 0;
 
@@ -446,7 +435,7 @@ void updateTracks()
             if (usedTouch[t]) continue;
             if (!touches[t].active) continue;
 
-            float d = distance2D(tracks[i].x, tracks[i].y,
+            float d = distance2D(tracks[i].posX, tracks[i].posY,
                            touches[t].x, touches[t].y);
 
             if (d < bestD && d < 0.12f)
@@ -459,8 +448,8 @@ void updateTracks()
         if (bestT != -1)
         {
             // update track (low-pass filter)
-            tracks[i].x = 0.7f * tracks[i].x + 0.3f * touches[bestT].x;
-            tracks[i].y = 0.7f * tracks[i].y + 0.3f * touches[bestT].y;
+            tracks[i].posX = 0.7f * tracks[i].posX + 0.3f * touches[bestT].x;
+            tracks[i].posY = 0.7f * tracks[i].posY + 0.3f * touches[bestT].y;
 
             tracks[i].age = 0;
             usedTouch[bestT] = true;
@@ -484,8 +473,8 @@ void updateTracks()
             if (!tracks[i].active)
             {
                 tracks[i].active = true;
-                tracks[i].x = touches[t].x;
-                tracks[i].y = touches[t].y;
+                tracks[i].posX = touches[t].x;
+                tracks[i].posY = touches[t].y;
                 tracks[i].id = nextID++;
                 tracks[i].age = 0;
                 break;
@@ -563,46 +552,7 @@ float computeGlobalEnergy()
 
     return e;
 }
-void extractTouchesOLD() 
-{ 
-    const int MAX_PEAKS = MaxTouches;
-    struct Peak { float x, y; float value; };
-    Peak peaks[MAX_PEAKS]; int found = 0;
-    // seed points (important!) 
-    float seeds[4][2] = { {0.25f, 0.25f}, {0.75f, 0.25f}, {0.25f, 0.75f}, {0.75f, 0.75f} }; 
 
-    bool occupied = false; 
-
-    for (int s = 0; s < 4 && found < MAX_PEAKS; s++) { 
-        float x = seeds[s][0];
-        float y = seeds[s][1]; findPeak(x, y); 
-        float v = evalField(x, y);
-        // suppress duplicates 
-        bool duplicate = false; 
-        for (int i = 0; i < found; i++) { 
-            float dx = x - peaks[i].x;  
-            float dy = y - peaks[i].y; 
-            if (dx*dx + dy*dy < 0.02f) duplicate = true;
-        } 
-        if (duplicate) continue; 
-          
-        peaks[found++] = {x, y, v}; 
-    } 
-    // reset touches
-    for (int i = 0; i < MaxTouches; i++) touches[i].active = false;
-    // commit 
-    for (int i = 0; i < found; i++) { 
-    touches[i].x = peaks[i].x; touches[i].y = peaks[i].y; 
-    touches[i].confidence = peaks[i].value; 
-    touches[i].active = true;
-     Serial.print("TOUCH ");
-    Serial.print(i); 
-    Serial.print(" x="); 
-    Serial.print(peaks[i].x, 3);
-     Serial.print(" y="); 
-     Serial.println(peaks[i].y, 3);
-    } 
-}
 void extractTouches3()
 {
     struct Peak {
@@ -652,13 +602,23 @@ void extractTouches3()
     }
 }
 
-
+// =====================================================
+// Global FIELD ENERGY
+// =====================================================
+float energy(int i)
+{
+  return sqrt(
+    filterX[i] * filterX[i] +
+    filterY[i] * filterY[i] +
+    filterZ[i] * filterZ[i]
+  );
+}
 // =====================================================
 // PRESSURE (VOLUME)
 // =====================================================
 float estimatePressure()
 {
-  return energy(0) + energy(1);
+  return energy(0) + energy(1) + energy(2) + energy(3);
 }
 
 void saveCalibrationPoint(int idx,
@@ -846,8 +806,11 @@ void sendMIDI()
             continue;
         }
 
-        float x = tracks[i].x;
-        float y = tracks[i].y;
+        float x = tracks[i].posX;
+        float y = tracks[i].posY;
+
+        Serial.print("Estimated X Pos: ");
+        Serial.println(x);
 
         int channel = (tracks[i].id % 16);
 
@@ -872,7 +835,9 @@ void sendMIDI()
             voices[i].lastNote = baseNote;
             voices[i].channel = channel;
         }
-        else if (baseNote != voices[i].lastNote)
+        
+
+        else if (abs(noteFloat - voices[i].lastNote) > noteSpacing)
         {
             usbMIDI.sendNoteOff(voices[i].lastNote, 0, channel);
             usbMIDI.sendNoteOn(baseNote, 90, channel);
@@ -940,10 +905,10 @@ void printTracks()
         Serial.print(tracks[i].id);
 
         Serial.print(" X=");
-        Serial.print(tracks[i].x, 3);
+        Serial.print(tracks[i].posX, 3);
 
         Serial.print(" Y=");
-        Serial.print(tracks[i].y, 3);
+        Serial.print(tracks[i].posY, 3);
 
         Serial.print("] ");
     }
