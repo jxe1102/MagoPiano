@@ -51,8 +51,6 @@ float lastPeakX[MAX_PEAK_MEMORY];
 float lastPeakY[MAX_PEAK_MEMORY];
 
 
-
-
 // ----------------------------
 // BASELINE Readying Array Setup (No pressing)
 // ----------------------------
@@ -357,23 +355,7 @@ void normalizeVector(float *v)
         v[i] /= norm;
 }
 
-float likelihood2(int idx)
-{
-    float current[TOTAL_FEATURES];
 
-    buildVector(current);
-    normalizeVector(current);
-
-    float error = 0;
-
-    for (int k = 0; k < TOTAL_FEATURES; k++)
-    {
-        float d = current[k] - cal[idx].features[k];
-        error += d * d;
-    }
-
-    return expf(-error * 3.0f);
-}
 
 float errorToCalibration(int idx)
 {
@@ -493,6 +475,9 @@ float gaussian(float d, float sigma)
 float activation[calibrationPoints];
 float activationSmoothed[calibrationPoints];
 
+// This weight will be used to determine how close a given press is to a calibrtation point
+float weight[calibrationPoints];
+
 float evalField(float x, float y)
 {
     float sum = 0.0f;
@@ -506,7 +491,7 @@ float evalField(float x, float y)
 
         float spatial = expf(-d2 / 0.02f); // spatial kernel
 
-        float featureSim = likelihood2(i); // your existing sensor match
+        float featureSim = likelihood(i); // your existing sensor match
 
         sum += spatial * featureSim;
     }
@@ -552,6 +537,124 @@ float computeGlobalEnergy()
 
     return e;
 }
+
+
+void estimateTouchFromWeightedCentroid()
+{
+    float maxKeyWeight = 0;
+    int maxKey = -1;
+    for (int key = 0; key < numberOfNotes; key++)
+    {
+        float keyWeight = 0;
+        for (int pos = 0; pos < calibrationPointsPerStep; pos++)
+        {
+            keyWeight += weight[0];
+        }
+        if (keyWeight > maxKeyWeight)
+            maxKeyWeight = keyWeight;
+            maxKey = key;
+    }
+
+    // Get the calibration point that has the max weight and record that maximum weight
+    float maxWeight = 0;
+    int maxCalPoint = -1;
+    for (int i=0; i<calibrationPoints;i++)
+    {
+        if (weight[i]> maxWeight)
+        {
+            maxWeight = weight[i];  
+            maxCalPoint = i;
+        }
+    }
+
+    // Get the total weight of the system by adding up all "weight" per calibration point
+    float totalWeight = 0.0f;
+    // Estimate X and Y from calibration points
+    float estimatedX = 0.0f;
+    float estimatedY = 0.0f;
+
+    // Get the current column (key) and row (calibration step deliniation) for the current max weight key
+    int key = maxCalPoint / calibrationPointsPerStep;
+    int row = maxCalPoint % calibrationPointsPerStep;
+
+    // Define a threshold that only includes the calibration points that are at least above an x percent
+    // limit of the highest weight
+    float threshold = maxWeight * 0.5f;
+
+
+    // Define how many calibration points away from the peak calibration that will be included
+    int nearbyMaxDistance = 1;
+
+    for (int i=0; i < calibrationPoints; i++)
+    {
+        int otherKey = i/calibrationPointsPerStep;
+        int otherRow = i % calibrationPointsPerStep;
+
+        // Only count the calibration point as nearby if it is within nearbyMaxDistance
+        bool nearby = 
+            abs(otherKey - key) <= nearbyMaxDistance &&
+            abs(otherRow - row) <= nearbyMaxDistance;
+    
+        bool strongEnough = 
+            weight[i] >= threshold;
+
+        if (nearby && strongEnough)
+        {
+            totalWeight += weight[i];
+
+            estimatedX += weight[i]*cal[i].xPos;
+            estimatedY += weight[i]*cal[i].yPos;
+        }
+    }
+
+    // If the total weight isn't zero come up with a final estimateX and estimateY point
+    if (totalWeight > 0)
+    {
+        estimatedX = estimatedX/totalWeight;
+        estimatedY = estimatedY/totalWeight;
+
+        Serial.print("Estimated X: ");
+        Serial.println(estimatedX);
+        Serial.print("Estimated Y: ");
+        Serial.println(estimatedY);
+    }
+        
+    touches[0].confidence = maxWeight;
+    touches[0].x = estimatedX;
+    touches[0].y = estimatedY;
+    touches[0].active = (totalWeight > 0.0f);
+}
+
+
+float likelihood(int idx)
+{
+    float current[TOTAL_FEATURES];
+
+    buildVector(current);
+    normalizeVector(current);
+
+    float dot = 0;
+
+    for(int k=0;k<TOTAL_FEATURES;k++)
+        dot += current[k]*cal[idx].features[k];
+
+    return dot;
+}
+
+
+// This fuction will compair current sensor data to the calibration points to determine how likely the
+// finger is at each point
+void computeLikelihoods()
+{
+    for (int i=0; i <calibrationPoints;i++)
+    {
+        activation[i] = likelihood(i);
+        // Raise the likelihood computation to the 4th power so only closer values are kept
+        weight[i] = powf(max(0.0f, activation[i]),4);
+    }
+    estimateTouchFromWeightedCentroid();
+}
+
 
 void extractTouches3()
 {
@@ -773,6 +876,7 @@ struct Voice {
     int lastNote = -1;
     int channel = 0;
 };
+
 Voice voices[MaxTouches];
 
 void sendMIDI()
@@ -968,6 +1072,49 @@ void printDetectedTouches()
     lastButton = button;       
 }
 
+void printLikelihoods()
+{
+    static bool lastButton = HIGH;
+    bool button = digitalRead(CalibrationButton);
+
+    if ((millis() - lastButtonTime > debounceMs) &&
+        lastButton == HIGH && button == LOW)
+    {
+        lastButtonTime = millis();
+
+        for (int note = 0; note < numberOfNotes; note++)
+        {
+            Serial.print("Key ");
+            Serial.print(note + 1);
+            Serial.print("activation: ");
+
+            for (int pos = 0; pos < calibrationPointsPerStep; pos++)
+            {
+                int idx = note * calibrationPointsPerStep + pos;
+
+                Serial.print(activation[idx], 3);
+                Serial.print(" ");
+            }
+            Serial.println();
+
+            Serial.print("Key ");
+            Serial.print(note + 1);
+            Serial.print("weight: ");
+
+            for (int pos = 0; pos < calibrationPointsPerStep; pos++)
+            {
+                int idx = note * calibrationPointsPerStep + pos;
+
+                Serial.print(weight[idx], 3);
+                Serial.print(" ");
+            }
+
+            Serial.println();
+        }
+    }
+    lastButton = button;       
+}
+
 // =====================================================
 // SETUP
 // =====================================================
@@ -1063,14 +1210,16 @@ void loop()
         return; // or skip extract + MIDI
     }
 
-    extractTouches3();   // STEP 1
-    updateTracks();     // STEP 2
+    computeLikelihoods();
+    //extractTouches3();   // STEP 1
+    //updateTracks();     // STEP 2
     //printRawSensors();
     //printTouches();
     //printTracks();
-    sendMIDI();         // STEP 3
+    //sendMIDI();         // STEP 3
+
     
-    printDetectedTouches();
+    printLikelihoods();
 
     delay(3);
 }
