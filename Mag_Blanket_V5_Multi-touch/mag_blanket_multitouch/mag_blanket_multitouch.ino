@@ -427,167 +427,6 @@ struct Peak
 Peak peaks[MaxTouches];
 int peakCount = 0;
 
-
-// float costTrackTouch(const Track& tr, const Touch& t)
-// {
-//     float dx = tr.posX - t.x;
-//     float dy = tr.posY - t.y;
-//     float spatial = sqrtf(dx*dx + dy*dy);
-
-//     float confidencePenalty = 1.0f - t.confidence;
-
-//     return spatial + 0.3f * confidencePenalty;
-// }
-
-// int nextID = 0;
-// void updateTracks()
-// {
-//     // =========================================================
-//     // STEP 0: Temporary data structures (per frame)
-//     // =========================================================
-
-//     Match matches[MaxTouches * MaxTouches];
-//     int matchCount = 0;
-
-//     bool usedTrack[MaxTouches] = {false};
-//     bool usedTouch[MaxTouches] = {false};
-
-//     // =========================================================
-//     // STEP 1: BUILD ALL POSSIBLE TRACK ↔ TOUCH PAIRS
-//     // =========================================================
-//     // We create a "cost list" of every valid assignment option.
-
-//     for (int i = 0; i < MaxTouches; i++)
-//     {
-//         if (!tracks[i].active) continue;
-
-//         for (int t = 0; t < MaxTouches; t++)
-//         {
-//             if (!touches[t].active) continue;
-            
-//             Match m;
-//             m.track = i;
-//             m.touch = t;
-//             m.cost = costTrackTouch(tracks[i], touches[t]);
-
-//             // Reject bad touches
-//             if (m.cost > 0.25f) continue;
-
-//             matches[matchCount++] = m;
-//         }
-//     }
-
-//     // =========================================================
-//     // STEP 2: SORT MATCHES BY LOWEST COST (BEST FIRST)
-//     // =========================================================
-//     // This ensures we assign the most "certain" matches first.
-
-//     for (int i = 0; i < matchCount; i++)
-//     {
-//         int best = i;
-
-//         for (int j = i + 1; j < matchCount; j++)
-//         {
-//             if (matches[j].cost < matches[best].cost)
-//                 best = j;
-//         }
-
-//         Match tmp = matches[i];
-//         matches[i] = matches[best];
-//         matches[best] = tmp;
-//     }
-
-//     // =========================================================
-//     // STEP 3: GLOBAL GREEDY ASSIGNMENT
-//     // =========================================================
-//     // Each track and touch can only be used ONCE per frame.
-
-//     for (int i = 0; i < matchCount; i++)
-//     {
-//         Match &m = matches[i];
-
-//         // skip if already assigned
-//         if (usedTrack[m.track]) continue;
-//         if (usedTouch[m.touch]) continue;
-
-//         usedTrack[m.track] = true;
-//         usedTouch[m.touch] = true;
-
-//         Track &tr = tracks[m.track];
-//         Touch &tc = touches[m.touch];
-
-//         // -----------------------------------------------------
-//         // Velocity estimation (motion prediction)
-//         // -----------------------------------------------------
-//         float newX = tc.x;
-//         float newY = tc.y;
-
-//         tr.velX = 0.8f * tr.velX + 0.2f * (newX - tr.posX);
-//         tr.velY = 0.8f * tr.velY + 0.2f * (newY - tr.posY);
-
-//         // -----------------------------------------------------
-//         // Position smoothing (low-pass filter)
-//         // -----------------------------------------------------
-//         tr.posX = 0.7f * tr.posX + 0.3f * newX;
-//         tr.posY = 0.7f * tr.posY + 0.3f * newY;
-
-//         // -----------------------------------------------------
-//         // Track bookkeeping
-//         // -----------------------------------------------------
-//         tr.missedFrames = 0;
-//         tr.age++;
-//     }
-
-//     // =========================================================
-//     // STEP 4: HANDLE UNMATCHED TRACKS (POSSIBLE LOSS)
-//     // =========================================================
-
-//     for (int i = 0; i < MaxTouches; i++)
-//     {
-//         if (!tracks[i].active) continue;
-//         if (usedTrack[i]) continue;
-
-//         tracks[i].missedFrames++;
-
-//         // deactivate if track has been lost too long
-//         if (tracks[i].missedFrames > 8)
-//         {
-//             tracks[i].active = false;
-//         }
-//     }
-
-//     // =========================================================
-//     // STEP 5: SPAWN NEW TRACKS FOR UNUSED TOUCHES
-//     // =========================================================
-
-//     for (int t = 0; t < MaxTouches; t++)
-//     {
-//         if (!touches[t].active) continue;
-//         if (usedTouch[t]) continue;
-
-//         // find a free track slot
-//         for (int i = 0; i < MaxTouches; i++)
-//         {
-//             if (!tracks[i].active)
-//             {
-//                 tracks[i].active = true;
-//                 tracks[i].id = nextID++;
-
-//                 tracks[i].posX = touches[t].x;
-//                 tracks[i].posY = touches[t].y;
-
-//                 tracks[i].velX = 0;
-//                 tracks[i].velY = 0;
-
-//                 tracks[i].age = 0;
-//                 tracks[i].missedFrames = 0;
-
-//                 break;
-//             }
-//         }
-//     }
-// }
-
 float gaussian(float d, float sigma)
 {
     return expf(-(d * d) / (2.0f * sigma * sigma));
@@ -629,7 +468,6 @@ void computeLikelihoods()
         weight[i] = powf(max(0.0f, activation[i]),4);
     }
     estimateTouchFromWeightedCentroid();
-    //extractTouchesFromField();
 }
 
 float evalField(float x, float y)
@@ -653,367 +491,84 @@ float evalField(float x, float y)
     return sum;
 }
 
-
-// const float PeakMinDistance2 = 0.0025f; // I will tune this based on my experimentation
-
-// bool isFarFromExistingPeaks(const Peak peaks[], int count, float x, float y)
-// {
-//     for (int i = 0; i < count; i++)
-//     {
-//         float dx = x - peaks[i].x;
-//         float dy = y = peaks[i].y;
-//         if (dx*dx + dy*dy < PeakMinDistance2)
-//         {
-//             return false;
-//         }
-//     }
-//     return true;
-// }
-
-// void findPeakAtSeed(float &x, float &y)
-// {
-//     float step = 0.03f; // spacial probe step
-
-//     for (int iter = 0; iter < 8; iter++)
-//     {
-//         float cx = evalField(x,y);
-
-//         float fx = evalField(x + step, y) - cx;
-//         float fy = evalField(x, y + step);
-//         x += 0.5f * fx;
-//         y += 0.5f * fy;
-//     }
-// }
-
-// void extractTouchesFromField()
-// {
-//     Peak peaks[MaxTouches];
-//     int found = 0;
-
-//     // Seed positions: ditribute acrsoss x for an octave, middle Y.
-//     const in numSeeds = min(MaxTouches, numberOfNotes);
-//     for (int seed = 0; seed < numSeeds; seed++)
-//     {
-//         float x = float(seed) / (float)max(1, numberOfNotes - 1);
-//         float y = 0.5f; // middle of y
-
-//         findPeakAtSeed(x,y);
-//         float v = evalField(x,y);
-
-//         // Threshold to discare noise peaks
-//         if (v < 0.3f) // Need to tune this as well
-//         {
-//             continue;
-//         }
-
-//         if (!isFarFromExistingPeaks(peaks,found,x,y))
-//         {
-//             continue;
-//         }
-
-//         peaks[found].x = x;
-//         peaks[found].y = y;
-//         peaks[found].value = v;
-//         found++;
-
-//         if (found >= MaxTouches)
-//         {
-//             break;
-//         }
-//     }
-
-//     // Sort peaks by desencing value (strongest touch first)
-//     for (int i = 0; i < found; i++)
-//     {
-//         int best = i;
-//         for (int j = i + 1; j < found; j++)
-//         {
-//             if (peaks[j].value > peaks[best].value)
-//             {
-//                 best = j;
-//             }
-//         }
-//         Peak tmp = peaks[i];
-//         peaks[i] = peaks[best];
-//         peaks[best] = tmp;
-//     }
-
-//     // Reset touches
-//     for (int i=0; i <MaxTouches;i++)
-//     {
-//         touches[i].active = false;
-//         touches[i].confidence = 0.0f;
-//     }
-
-//     // Commit peaks into touches
-//     for (int i=0; i<found;i++)
-//     {
-//         touches[i].x = peaks[i].x;
-//         touches[i].y = peaks[i].y;
-//         touches[i].confidence = peaks[i].value;
-//         touches[i].active = (peaks[i].value > 0.35f); // Tune later
-//     }
-// }
-
-
-// void findPeak(float &x, float &y)
-// {
-//     float step = 0.03f;
-
-//     for (int iter = 0; iter < 8; iter++)
-//     {
-//         float cx = evalField(x, y);
-
-//         float fx = evalField(x + step, y) - cx;
-//         float fy = evalField(x, y + step) - cx;
-
-//         x += 0.5f * fx;
-//         y += 0.5f * fy;
-//     }
-//     bool duplicate = false;
-//     for (int i = 0; i < MAX_PEAK_MEMORY; i++)
-//     {
-//         float dx = x - lastPeakX[i];
-//         float dy = y - lastPeakY[i];
-
-//         if (dx*dx + dy*dy < 0.0025f)
-//             duplicate = true;
-//     }
-//     lastPeakX[0] = x;
-//     lastPeakY[0] = y;
-// }
-
-
-
-
-bool isLocalMaximum(int idx, float *field)
-{
-    int key = idx / calibrationPointsPerStep;
-    int row = idx % calibrationPointsPerStep;
-
-    float center = field[idx];
-
-    // dk = delta key
-    // dr = delta row
-    for (int dk = -1; dk <= 1; dk++)
-    {
-        for (int dr = -1; dr <= 1; dr++)
-        {
-            // Skip the center point itself
-            if (dk == 0 && dr == 0)
-                continue;
-
-            int otherKey = key + dk;
-            int otherRow = row + dr;
-
-            // Skip neighbors that fall off the calibration grid
-            if (otherKey < 0 || otherKey >= numberOfNotes)
-                continue;
-
-            if (otherRow < 0 || otherRow >= calibrationPointsPerStep)
-                continue;
-
-            int otherIdx =
-                otherKey * calibrationPointsPerStep + otherRow;
-
-            // If any neighbor is larger, this isn't a peak
-            if (field[otherIdx] >= center)
-                return false;
-        }
-    }
-
-    return true;
-}
-
-
 void estimateTouchFromWeightedCentroid()
 {
+    peakCount = 0;
+
     // ---------------------------------------------------------
-    // 1. Smooth the field (calibration grid → continuous field)
+    // Find strongest calibration point
     // ---------------------------------------------------------
-    float smoothed[calibrationPoints];
+    int bestIdx = -1;
+    float bestWeight = 0.0f;
 
     for (int i = 0; i < calibrationPoints; i++)
     {
-        float sum = 0.0f;
-        float norm = 0.0f;
+        if (weight[i] > bestWeight)
+        {
+            bestWeight = weight[i];
+            bestIdx = i;
+        }
+    }
 
+    // No touch
+    if (bestIdx < 0 || bestWeight < 0.2f)
+    {
+        for (int i = 0; i < MaxTouches; i++)
+            touches[i].active = false;
+
+        return;
+    }
+
+    // ---------------------------------------------------------
+    // Weighted centroid around strongest point
+    // ---------------------------------------------------------
+
+    float totalWeight = 0.0f;
+    float estimatedX = 0.0f;
+    float estimatedY = 0.0f;
+
+    int peakKey = bestIdx / calibrationPointsPerStep;
+    int peakRow = bestIdx % calibrationPointsPerStep;
+
+    const int neighborhood = 1;
+
+    for (int i = 0; i < calibrationPoints; i++)
+    {
         int key = i / calibrationPointsPerStep;
         int row = i % calibrationPointsPerStep;
 
-        for (int dk = -1; dk <= 1; dk++)
-        {
-            for (int dr = -1; dr <= 1; dr++)
-            {
-                int nk = key + dk;
-                int nr = row + dr;
+        if (abs(key - peakKey) > neighborhood)
+            continue;
 
-                if (nk < 0 || nk >= numberOfNotes) continue;
-                if (nr < 0 || nr >= calibrationPointsPerStep) continue;
+        if (abs(row - peakRow) > neighborhood)
+            continue;
 
-                int j = nk * calibrationPointsPerStep + nr;
-
-                float w = weight[j];
-
-                float dist2 = dk * dk + dr * dr;
-                float k = expf(-dist2 * 0.6f);
-
-                sum += w * k;
-                norm += k;
-            }
-        }
-
-        smoothed[i] = sum / (norm + 1e-6f);
+        totalWeight += weight[i];
+        estimatedX += weight[i] * cal[i].xPos;
+        estimatedY += weight[i] * cal[i].yPos;
     }
 
-    // ---------------------------------------------------------
-    // 2. Peak detection with greedy suppression
-    // ---------------------------------------------------------
-    peakCount = 0;
-
-    bool used[calibrationPoints] = {false};
-
-    for (int k = 0; k < MaxTouches; k++)
+    if (totalWeight > 0.0f)
     {
-        int bestIdx = -1;
-        float bestVal = 0.0f;
-
-        for (int i = 0; i < calibrationPoints; i++)
-        {
-            if (used[i]) continue;
-
-            float v = smoothed[i];
-            if (v > bestVal)
-            {
-                bestVal = v;
-                bestIdx = i;
-            }
-        }
-
-        // noise floor
-        if (bestIdx < 0 || bestVal < 0.2f)
-            break;
-
-        peaks[peakCount].calibrationIndex = bestIdx;
-        peaks[peakCount].weight = bestVal;
-        peakCount++;
-
-        used[bestIdx] = true;
-
-        // spatial suppression (continuous space)
-        for (int i = 0; i < calibrationPoints; i++)
-        {
-            float dv = smoothed[i] - smoothed[bestIdx];
-            float dx = cal[i].xPos - cal[bestIdx].xPos;
-            float dy = cal[i].yPos - cal[bestIdx].yPos;
-
-            if (dx*dx + dy*dy < 0.02f && dv > -0.05f)
-            {
-                used[i] = true;
-            }
-        }
+        estimatedX /= totalWeight;
+        estimatedY /= totalWeight;
     }
 
-    // ---------------------------------------------------------
-    // 3. Compute centroid per peak (continuous field weighting)
-    // ---------------------------------------------------------
-    for (int p = 0; p < peakCount; p++)
-    {
-        float totalWeight = 0.0f;
-        float estimatedX = 0.0f;
-        float estimatedY = 0.0f;
+    touches[0].x = estimatedX;
+    touches[0].y = estimatedY;
+    touches[0].confidence = bestWeight;
+    touches[0].active = true;
 
-        int pk = peaks[p].calibrationIndex;
-
-        for (int i = 0; i < calibrationPoints; i++)
-        {
-            float w = smoothed[i];
-
-            float dx = cal[i].xPos - cal[pk].xPos;
-            float dy = cal[i].yPos - cal[pk].yPos;
-
-            float spatial = expf(-(dx * dx + dy * dy) / 0.02f);
-
-            float finalW = w * spatial;
-
-            totalWeight += finalW;
-            estimatedX += finalW * cal[i].xPos;
-            estimatedY += finalW * cal[i].yPos;
-        }
-
-        if (totalWeight > 0.0f)
-        {
-            estimatedX /= totalWeight;
-            estimatedY /= totalWeight;
-        }
-
-        touches[p].x = estimatedX;
-        touches[p].y = estimatedY;
-        touches[p].confidence = peaks[p].weight;
-        touches[p].active = true;
-
-        Serial.print("Peak ");
-        Serial.print(p);
-        Serial.print(" X=");
-        Serial.print(estimatedX);
-        Serial.print(" Y=");
-        Serial.print(estimatedY);
-        Serial.print(" W=");
-        Serial.println(peaks[p].weight);
-    }
-
-    // ---------------------------------------------------------
-    // 4. Clear unused touches
-    // ---------------------------------------------------------
-    for (int i = peakCount; i < MaxTouches; i++)
-    {
+    for (int i = 1; i < MaxTouches; i++)
         touches[i].active = false;
-    }
+
+    Serial.print("Touch X=");
+    Serial.print(estimatedX);
+    Serial.print(" Y=");
+    Serial.print(estimatedY);
+    Serial.print(" W=");
+    Serial.println(bestWeight);
 }
-
-
-
-
-
-// void extractTouches3()
-// {
-//     struct Peak {
-//         float x, y;
-//         float value;
-//     };
-
-//     Peak peaks[MaxTouches];
-//     int found = 0;
-
-//     float x = 0.5f;
-//     float y = 0.5f;
-
-//     findPeak(x, y);
-
-//     peaks[found++] = {x, y, evalField(x, y)};
-
-//     if (computeGlobalEnergy() > 25.0f && found < MaxTouches)
-//     {
-//         float x2 = 0.25f, y2 = 0.75f;
-//         findPeak(x2, y2);
-
-//         peaks[found++] = {x2, y2, evalField(x2, y2)};
-//     }
-
-//     // reset touches
-//     for (int i = 0; i < MaxTouches; i++)
-//         touches[i].active = false;
-
-//     // commit
-//     for (int i = 0; i < found; i++)
-//     {
-//         touches[i].x = peaks[i].x;
-//         touches[i].y = peaks[i].y;
-//         touches[i].confidence = peaks[i].value;
-//         touches[i].active = true;
-//     }
-// }
-
 
 void panicAllNotes()
 {
